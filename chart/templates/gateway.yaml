@@ -1,0 +1,100 @@
+{{- $name := include "agentgateway-budget.name" . -}}
+{{- if .Values.catalog }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-catalog
+data:
+  catalog.json: {{ .Values.catalog | toJson | quote }}
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayParameters
+metadata:
+  name: {{ $name }}-catalog
+spec:
+  modelCatalog:
+    sources:
+      - configMap:
+          name: {{ $name }}-catalog
+---
+{{- end }}
+{{- $labels := and .Values.gateway.metricLabels .Values.gateway.subjectCEL }}
+{{- if or (and .Values.budgets .Values.gateway.attachPolicy) .Values.gateway.otlpURL $labels }}
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ .Values.gateway.name | quote }}
+  {{- if and .Values.budgets .Values.gateway.attachPolicy }}
+    {{- if eq (int .Values.replicas) 0 }}
+      {{- fail "an attached budget policy requires at least one budget service replica" }}
+    {{- end }}
+  traffic:
+    rateLimit:
+      global:
+        {{- $identities := list }}
+        {{- $key := "subject" }}
+        {{- if .Values.gateway.budgetCEL }}
+          {{- $key = "budget" }}
+        {{- end }}
+        {{- range .Values.budgets }}
+          {{- if eq $key "budget" }}
+            {{- if .members }}{{ fail "budget members must be empty when gateway.budgetCEL is set" }}{{ end }}
+            {{- $identities = append $identities .id }}
+          {{- else }}
+            {{- $identities = concat $identities (required "budget members are required when gateway.budgetCEL is empty" .members) }}
+          {{- end }}
+        {{- end }}
+        {{- $identity := required "configure gateway.budgetCEL or gateway.subjectCEL with an authenticated identity" (default .Values.gateway.subjectCEL .Values.gateway.budgetCEL) }}
+        {{- if not (has .Values.gateway.failureMode (list "FailOpen" "FailClosed")) }}
+          {{- fail "gateway.failureMode must be FailOpen or FailClosed" }}
+        {{- end }}
+        {{- include "agentgateway-budget.global" (dict "service" $name "failureMode" .Values.gateway.failureMode "domain" .Values.domain "meteredCEL" .Values.gateway.meteredCEL "key" $key "identityCEL" $identity "identities" $identities) | nindent 8 }}
+  {{- end }}
+  {{- if or $labels .Values.gateway.otlpURL }}
+  frontend:
+    {{- if $labels }}
+    metrics:
+      attributes:
+        add:
+          - name: app
+            expression: {{ .Values.gateway.subjectCEL | quote }}
+          - name: budget_metered
+            expression: {{ printf "(%s) ? \"true\" : \"false\"" .Values.gateway.meteredCEL | quote }}
+    {{- end }}
+    {{- with .Values.gateway.otlpURL }}
+    accessLog:
+      otlp:
+        url: {{ . | quote }}
+        protocol: HTTP
+        filter: {{ printf "has(llm.cost.total) && (%s)" $.Values.gateway.meteredCEL | quote }}
+        attributes:
+          add:
+            - name: agw.ai.usage.cost.total
+              expression: llm.cost.total
+            {{- with $.Values.gateway.subjectCEL }}
+            - name: app
+              expression: {{ . | quote }}
+            {{- end }}
+    {{- end }}
+  {{- end }}
+---
+{{- if and .Values.budgets .Values.gateway.attachPolicy }}
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ $name }}-timeout
+spec:
+  targetRefs:
+    - group: ""
+      kind: Service
+      name: {{ $name }}
+  backend:
+    http:
+      requestTimeout: 500ms
+{{- end }}
+{{- end }}

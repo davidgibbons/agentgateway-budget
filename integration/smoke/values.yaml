@@ -1,0 +1,30 @@
+image: agentgateway-budget:test
+replicas: 2
+countMode: true
+redis:
+  image: redis:7-alpine
+gateway:
+  attachPolicy: true
+  metricLabels: false
+  subjectCEL: apiKey.app_id
+  budgetCEL: apiKey.budget_id
+  meteredCEL: 'has(backend.endpoint) && backend.endpoint == "fixture.llm.svc.cluster.local:8000" && !backend.name.endsWith("/exempt")'
+budgets:
+  - id: app-a
+    countMode: false
+    window: month
+    softUSD: "0.01"
+    softRPM: 1
+    hardUSD: "0.03"
+  - id: app-b
+    countMode: false
+    window: day
+    hardUSD: "0.02"
+catalog:
+  providers:
+    openai:
+      models:
+        priced:
+          rates:
+            input: "100"
+            output: "100"

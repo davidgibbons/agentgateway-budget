@@ -1,0 +1,55 @@
+# Resource names default to the Helm release name.
+# fullnameOverride: ""
+
+# Required when budgets is nonempty. Use a release tag or image digest.
+# image: ghcr.io/example-org/agentgateway-budget:v0.1.0
+
+# Budget service replicas share one Redis ledger.
+replicas: 1
+# Use a distinct domain for each installation sharing Redis. Keep it stable to retain balances.
+domain: llm
+# Record spend and would-be denials before enabling enforcement.
+countMode: true
+
+# Each budget requires an id, one UTC window, and at least one USD threshold.
+budgets: []
+# budgets:
+#   - id: research
+#     countMode: false                  # Override the installation default for this budget.
+#     window: month                   # day or month
+#     # members: [search, summarizer] # Required only when gateway.budgetCEL is unset.
+#     alertUSD: "50.00"               # Optional alert threshold.
+#     softUSD: "75.00"                # Optional threshold for rate limiting.
+#     softRPM: 10                     # Required with softUSD.
+#     hardUSD: "100.00"               # Optional threshold for blocking future requests.
+
+redis:
+  # Set to a Secret in this namespace to use an existing Redis server.
+  # existingSecret: redis-connection
+  secretKey: url                    # Secret key containing the Redis connection URL.
+  image: redis:7.4-alpine            # Used for bundled Redis.
+  # storageClassName: ""             # Omit to use the cluster's default StorageClass.
+  size: 1Gi                         # Persistent volume size for bundled Redis.
+
+gateway:
+  name: llm                         # Existing Gateway in the release namespace.
+  # attachPolicy: false               # Enable to attach the global budget policy.
+  failureMode: FailOpen              # FailOpen or FailClosed when the budget service cannot decide.
+  metricLabels: true                 # Set false if another policy owns the app and budget_metered labels.
+  # subjectCEL: apiKey.app_id        # Verified caller ID for metrics and explicit membership.
+  # budgetCEL: apiKey.budget_id      # Verified budget ID. Leave members empty when enabled.
+  meteredCEL: "true"                 # CEL condition selecting covered LLM backends.
+  # otlpURL: http://otel-collector.observability.svc.cluster.local:4318
+
+# Optional agentgateway model cost catalog overlay. Rates are USD per million tokens.
+catalog: {}
+# catalog:
+#   providers:
+#     openai:
+#       models:
+#         example-model:
+#           rates: {input: "0.50", output: "1.00"}
+
+monitoring:
+  # enabled: false                    # Requires VMPodScrape and PrometheusRule CRDs.
+  datasource: VictoriaMetrics        # Grafana data source name for the provisioned dashboard.

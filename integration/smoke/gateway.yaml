@@ -1,0 +1,142 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: llm
+spec:
+  gatewayClassName: agentgateway
+  infrastructure:
+    parametersRef:
+      group: agentgateway.dev
+      kind: AgentgatewayParameters
+      name: llm-budget-catalog
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 8080
+      allowedRoutes:
+        kinds:
+          - group: agentgateway.dev
+            kind: AgentgatewayModel
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: priced
+spec:
+  parentRefs:
+    - name: llm
+      sectionName: http
+  provider: OpenAI
+  baseURL: http://fixture.llm.svc.cluster.local:8000/v1
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: exempt
+spec:
+  parentRefs:
+    - name: llm
+      sectionName: http
+  provider: OpenAI
+  baseURL: http://fixture.llm.svc.cluster.local:8000/v1
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: unpriced
+spec:
+  parentRefs:
+    - name: llm
+      sectionName: http
+  provider: OpenAI
+  baseURL: http://fixture.llm.svc.cluster.local:8000/v1
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: fixture-app-a
+  labels:
+    fixture-key: "true"
+stringData:
+  key: '{"key":"fixture-app-a","metadata":{"app_id":"app-a","budget_id":"app-a"}}'
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: fixture-app-b
+  labels:
+    fixture-key: "true"
+stringData:
+  key: '{"key":"fixture-app-b","metadata":{"app_id":"app-b","budget_id":"app-b"}}'
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: fixture-app-c
+  labels:
+    fixture-key: "true"
+stringData:
+  key: '{"key":"fixture-app-c","metadata":{"app_id":"app-c"}}'
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: auth
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: llm
+  traffic:
+    apiKeyAuthentication:
+      mode: Strict
+      secretSelector:
+        matchLabels:
+          fixture-key: "true"
+    rateLimit:
+      local:
+        - tokens: 10000
+          unit: Hours
+  frontend:
+    metrics:
+      attributes:
+        add:
+          - name: app
+            expression: apiKey.app_id
+          - name: budget_metered
+            expression: 'backend.name.endsWith("/exempt") ? "false" : "true"'
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fixture
+spec:
+  selector:
+    app: fixture
+  ports:
+    - port: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fixture
+spec:
+  selector:
+    matchLabels:
+      app: fixture
+  template:
+    metadata:
+      labels:
+        app: fixture
+    spec:
+      containers:
+        - name: fixture
+          image: python:3-alpine
+          command: [python, /fixture/server.py]
+          volumeMounts:
+            - name: script
+              mountPath: /fixture
+      volumes:
+        - name: script
+          configMap:
+            name: fixture

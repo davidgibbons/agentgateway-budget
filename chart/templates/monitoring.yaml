@@ -1,0 +1,127 @@
+{{- if .Values.monitoring.enabled }}
+{{- $name := include "agentgateway-budget.name" . }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: {{ $name }}-gateway
+spec:
+  selector:
+    matchLabels:
+      gateway.networking.k8s.io/gateway-name: {{ .Values.gateway.name | quote }}
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      relabelConfigs:
+        - targetLabel: budget_installation
+          replacement: {{ .Release.Namespace }}/{{ $name }}
+        - targetLabel: budget_component
+          replacement: gateway
+---
+{{- if .Values.budgets }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: {{ $name }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agentgateway-budget
+      app.kubernetes.io/instance: {{ $name }}
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      relabelConfigs:
+        - targetLabel: budget_installation
+          replacement: {{ .Release.Namespace }}/{{ $name }}
+---
+{{- end }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $name }}
+spec:
+  groups:
+    - name: {{ .Release.Namespace }}.{{ $name }}.budget
+      rules:
+        - alert: AgentgatewayBudgetGatewayMetricsMissing
+          expr: absent(up{budget_installation="{{ .Release.Namespace }}/{{ $name }}",budget_component="gateway"} == 1)
+          for: 5m
+          annotations:
+            summary: Agentgateway gateway metrics are unavailable
+        - alert: AgentgatewayBudgetPricingGap
+          expr: sum by (gen_ai_system, gen_ai_response_model) (increase(agentgateway_cost_catalog_lookups_total{budget_installation="{{ .Release.Namespace }}/{{ $name }}",budget_metered!="false",status=~"Missing|Unpriced|NoCatalog"}[10m])) > 0
+          for: 2m
+          annotations:
+            summary: Metered LLM traffic is missing catalog pricing
+        {{- if .Values.budgets }}
+        - alert: AgentgatewayBudgetThresholdReached
+          expr: |
+            max by (domain,budget,window,tier) (agentgateway_budget_threshold_usd{budget_installation="{{ .Release.Namespace }}/{{ $name }}"})
+              <= on (domain,budget,window) group_left
+            max by (domain,budget,window) (agentgateway_budget_spend_usd{budget_installation="{{ .Release.Namespace }}/{{ $name }}"})
+          for: 1m
+          annotations:
+            summary: {{ "{{ $labels.budget }} reached its {{ $labels.tier }} USD threshold" | quote }}
+        - alert: AgentgatewayBudgetSettlementGap
+          expr: sum by (budget,outcome) (increase(agentgateway_budget_settlements_total{budget_installation="{{ .Release.Namespace }}/{{ $name }}",outcome=~"missing_cost|storage_error|invalid_cost"}[10m])) > 0
+          for: 1m
+          annotations:
+            summary: Agentgateway budget settlements are incomplete
+        - alert: AgentgatewayBudgetStorageUnavailable
+          expr: |
+            min(agentgateway_budget_storage_up{budget_installation="{{ .Release.Namespace }}/{{ $name }}"}) < 1
+            or absent(agentgateway_budget_storage_up{budget_installation="{{ .Release.Namespace }}/{{ $name }}"})
+          for: 1m
+          annotations:
+            summary: Agentgateway budget storage or telemetry is unavailable
+        - alert: AgentgatewayBudgetBalanceUnreadable
+          expr: max by (domain,budget,window) (agentgateway_budget_balance_read_error{budget_installation="{{ .Release.Namespace }}/{{ $name }}"}) == 1
+          for: 1m
+          annotations:
+            summary: {{ "Could not read the USD balance for {{ $labels.budget }}" | quote }}
+        {{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-dashboard
+  labels:
+    grafana_dashboard: "1"
+  annotations:
+    grafana_folder: LLM
+data:
+  agentgateway-budget.json: |
+    {
+      "uid": {{ printf "agw-budget-%s-%s" .Release.Namespace $name | sha256sum | trunc 24 | quote }},
+      "title": {{ printf "LLM spend · %s/%s" .Release.Namespace .Values.gateway.name | quote }},
+      "schemaVersion": 39,
+      "time": {"from": "now-24h", "to": "now"},
+      "templating": {"list": [{"name":"datasource","type":"datasource","query":"prometheus","current":{"text":{{ .Values.monitoring.datasource | quote }},"value":{{ .Values.monitoring.datasource | quote }}}}]},
+      "panels": [
+        {{- $filter := printf "budget_installation=%q" (printf "%s/%s" .Release.Namespace $name) }}
+        {{- range $i, $panel := list
+           (dict "title" "Metered spend by app" "expr" (printf "sum by (app) (increase(agentgateway_gen_ai_client_cost_usd_total{%s,budget_metered!=\"false\"}[$__range]))" $filter) "unit" "currencyUSD")
+           (dict "title" "Metered spend by provider and model" "expr" (printf "sum by (gen_ai_system,gen_ai_response_model) (increase(agentgateway_gen_ai_client_cost_usd_total{%s,budget_metered!=\"false\"}[$__range]))" $filter) "unit" "currencyUSD")
+           (dict "title" "Current UTC budget spend" "expr" (printf "max by (budget,window) (agentgateway_budget_spend_usd{%s})" $filter) "unit" "currencyUSD")
+           (dict "title" "Budget thresholds" "expr" (printf "max by (budget,window,tier) (agentgateway_budget_threshold_usd{%s})" $filter) "unit" "currencyUSD")
+           (dict "title" "Metered catalog gaps" "expr" (printf "sum by (gen_ai_system,gen_ai_response_model,status) (increase(agentgateway_cost_catalog_lookups_total{%s,budget_metered!=\"false\",status=~\"Missing|Unpriced|NoCatalog\"}[$__range]))" $filter) "unit" "short")
+           (dict "title" "Throttled, blocked, or count-mode decisions" "expr" (printf "sum by (budget,outcome) (increase(agentgateway_budget_admissions_total{%s,outcome!=\"allow\"}[$__range]))" $filter) "unit" "short")
+           (dict "title" "Unreadable budget balances" "expr" (printf "max by (domain,budget,window) (agentgateway_budget_balance_read_error{%s}) == 1" $filter) "unit" "short")
+        }}
+        {{- if $i }},{{ end }}
+        {
+          "id": {{ add $i 1 }},
+          "title": {{ $panel.title | quote }},
+          "type": "table",
+          "gridPos": {"x": {{ mul (mod $i 2) 12 }}, "y": {{ mul (div $i 2) 8 }}, "w": 12, "h": 8},
+          "datasource": {"type":"prometheus","uid":"${datasource}"},
+          "fieldConfig": {"defaults":{"unit":{{ $panel.unit | quote }}},"overrides":[]},
+          "targets": [{"refId":"A","expr":{{ $panel.expr | quote }},"instant":true,"range":false,"format":"table"}],
+          "transformations":[{"id":"organize","options":{"excludeByName":{"Time":true}}}]
+        }
+        {{- end }}
+      ]
+    }
+{{- end }}

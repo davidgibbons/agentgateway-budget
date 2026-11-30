@@ -1,0 +1,46 @@
+name: Home container package
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: |
+          if ! command -v redis-server >/dev/null; then
+            apt-get update && apt-get install -y redis-server
+          fi
+          go test -race ./...
+
+  package:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: git.pureroot.com/pureroot/agentgateway-budget
+      SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Connect to the homelab runner's Docker daemon
+        shell: bash
+        run: |
+          hex="$(awk '$2=="00000000" && $8=="00000000"{print $3; exit}' /proc/net/route)"
+          gateway="$(printf '%d.%d.%d.%d' "0x${hex:6:2}" "0x${hex:4:2}" "0x${hex:2:2}" "0x${hex:0:2}")"
+          echo "DOCKER_HOST=tcp://${gateway}:2375" >> "$GITHUB_ENV"
+      - name: Build the home image
+        run: docker build --label "org.opencontainers.image.source=https://git.pureroot.com/Pureroot/agentgateway-budget" --tag "$IMAGE:$SHA" .
+      - name: Publish the commit package
+        env:
+          REGISTRY_USER: ${{ secrets.SPEEDD8_REGISTRY_USER }}
+          REGISTRY_TOKEN: ${{ secrets.SPEEDD8_REGISTRY_TOKEN }}
+        run: |
+          printf '%s' "$REGISTRY_TOKEN" | docker login git.pureroot.com -u "$REGISTRY_USER" --password-stdin
+          docker push "$IMAGE:$SHA"

@@ -1,0 +1,184 @@
+{{- $name := include "agentgateway-budget.name" . -}}
+{{- if .Values.budgets }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+data:
+  config.json: {{ include "agentgateway-budget.config" . | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  selector:
+    app.kubernetes.io/name: agentgateway-budget
+    app.kubernetes.io/instance: {{ $name }}
+  ports:
+    - name: grpc
+      port: 8081
+      targetPort: grpc
+      appProtocol: kubernetes.io/h2c
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agentgateway-budget
+      app.kubernetes.io/instance: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: agentgateway-budget
+        app.kubernetes.io/instance: {{ $name }}
+      annotations:
+        checksum/config: {{ include "agentgateway-budget.config" . | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: budget
+          image: {{ required "image is required when budgets are configured" .Values.image | quote }}
+          ports:
+            - {name: grpc, containerPort: 8081}
+            - {name: metrics, containerPort: 9090}
+          env:
+            - name: REDIS_URL
+              {{- if .Values.redis.existingSecret }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.redis.existingSecret }}
+                  key: {{ .Values.redis.secretKey }}
+              {{- else }}
+              value: {{ printf "redis://%s-redis:6379" $name | quote }}
+              {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            httpGet: {path: /readyz, port: metrics}
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/budget, readOnly: true}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $name }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: agentgateway-budget
+      app.kubernetes.io/instance: {{ $name }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              gateway.networking.k8s.io/gateway-name: {{ .Values.gateway.name | quote }}
+      ports:
+        - {protocol: TCP, port: 8081}
+    - ports:
+        - {protocol: TCP, port: 9090}
+{{- if not .Values.redis.existingSecret }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-redis
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: agentgateway-budget-redis
+    app.kubernetes.io/instance: {{ $name }}
+  ports:
+    - {name: redis, port: 6379}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}-redis
+spec:
+  serviceName: {{ $name }}-redis
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agentgateway-budget-redis
+      app.kubernetes.io/instance: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: agentgateway-budget-redis
+        app.kubernetes.io/instance: {{ $name }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 999
+      containers:
+        - name: redis
+          image: {{ .Values.redis.image | quote }}
+          args: [redis-server, --appendonly, "yes", --appendfsync, "always", --maxmemory-policy, noeviction]
+          ports:
+            - {name: redis, containerPort: 6379}
+          readinessProbe:
+            exec:
+              command: [redis-cli, ping]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.redis.storageClassName }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.redis.size }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-redis
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: agentgateway-budget-redis
+      app.kubernetes.io/instance: {{ $name }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: agentgateway-budget
+              app.kubernetes.io/instance: {{ $name }}
+      ports:
+        - {protocol: TCP, port: 6379}
+{{- end }}
+{{- end }}

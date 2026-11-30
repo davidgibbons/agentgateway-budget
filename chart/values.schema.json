@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "global": {"type": "object"},
+    "fullnameOverride": {"type": "string"},
+    "image": {"type": "string"},
+    "replicas": {"type": "integer", "minimum": 0},
+    "domain": {"type": "string"},
+    "countMode": {"type": "boolean"},
+    "budgets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string"},
+          "countMode": {"type": "boolean"},
+          "members": {"type": "array", "items": {"type": "string"}},
+          "window": {"type": "string"},
+          "alertUSD": {"type": "string"},
+          "softUSD": {"type": "string"},
+          "softRPM": {"type": "integer"},
+          "hardUSD": {"type": "string"}
+        }
+      }
+    },
+    "redis": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": {"type": "string"},
+        "secretKey": {"type": "string"},
+        "image": {"type": "string"},
+        "storageClassName": {"type": "string"},
+        "size": {"type": "string"}
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "attachPolicy": {"type": "boolean"},
+        "failureMode": {"enum": ["FailOpen", "FailClosed"]},
+        "metricLabels": {"type": "boolean"},
+        "subjectCEL": {"type": "string"},
+        "budgetCEL": {"type": "string"},
+        "meteredCEL": {"type": "string"},
+        "otlpURL": {"type": "string"}
+      }
+    },
+    "catalog": {"type": "object"},
+    "monitoring": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "datasource": {"type": "string"}
+      }
+    }
+  }
+}

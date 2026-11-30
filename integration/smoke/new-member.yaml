@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: fixture-app-new
+  labels:
+    fixture-key: "true"
+stringData:
+  key: '{"key":"fixture-app-new","metadata":{"app_id":"app-new","budget_id":"app-a"}}'
