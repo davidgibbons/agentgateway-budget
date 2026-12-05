@@ -8,7 +8,7 @@ Use an agentgateway v1.7.0 Kubernetes Gateway that already serves authenticated 
 
 Set `image` to a release tag or digest matching your checkout. For home, the [Forgejo workflow](.forgejo/workflows/package.yml) runs the Go race tests and publishes the runner-native image on pushes to `main` as `git.pureroot.com/pureroot/agentgateway-budget:<full-commit-sha>`. Configure registry pull credentials in the Gateway namespace for private packages.
 
-On GitHub, the [GitHub workflow](.github/workflows/images.yml) publishes a single `linux/amd64` and `linux/arm64` image index per `v*` Git tag to `ghcr.io/<owner>/<repository>`. Repository maintainers need to make the package public for anonymous pulls.
+On GitHub, the [GitHub workflow](.github/workflows/images.yml) publishes a single `linux/amd64` and `linux/arm64` image index on pushes to `main` (full commit SHA tag) and on `v*` Git tags to `ghcr.io/<owner>/<repository>`. Private packages require registry pull credentials in the deployment namespace.
 
 Save the following as `budget-values.yaml`. Set `image` to your published image and `gateway.name` to your existing Gateway.
 
